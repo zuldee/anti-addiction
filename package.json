@@ -1,0 +1,53 @@
+{
+  "name": "anti-addiction",
+  "version": "0.1.0",
+  "description": "WebSocket 长连接游戏服务器防沉迷模块（实名认证系统暂未实现，仅保留对外接入接口）",
+  "type": "module",
+  "main": "./dist/cjs/index.js",
+  "types": "./dist/esm/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/esm/index.d.ts",
+      "import": "./dist/esm/index.js",
+      "require": "./dist/cjs/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "!dist/test",
+    "!dist/examples"
+  ],
+  "engines": {
+    "node": ">=18.17"
+  },
+  "scripts": {
+    "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\"",
+    "build": "npm run clean && tsc -p tsconfig.build.json && tsc -p tsconfig.cjs.json && node -e \"require('fs').writeFileSync('dist/cjs/package.json', JSON.stringify({type:'commonjs'}))\"",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "tsc -p tsconfig.json && node --test --test-isolation=none \"dist/test/*.test.js\"",
+    "example": "tsc -p tsconfig.json && node dist/examples/wsGateway.js",
+    "example:realname": "tsc -p tsconfig.json && node dist/examples/manualRealName.js",
+    "example:holiday": "tsc -p tsconfig.json && node dist/examples/holidayCalendar.js",
+    "calendar:check": "tsc -p tsconfig.json && node dist/tools/checkCalendar.js"
+  },
+  "keywords": [
+    "anti-addiction",
+    "防沉迷",
+    "websocket",
+    "game-server"
+  ],
+  "license": "MIT",
+  "peerDependencies": {
+    "ioredis": "^5.0.0"
+  },
+  "peerDependenciesMeta": {
+    "ioredis": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "ioredis": "^5.4.1",
+    "typescript": "^5.7.2"
+  }
+}

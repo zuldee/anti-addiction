@@ -798,19 +798,26 @@ class AntiAddictionModuleImpl implements AntiAddictionModule, AntiAddictionAdmin
       ? await this.cfg.realNameRepository.getRealName(userId, ts)
       : await this.store.store.getRealName(userId);
     const verified = record?.status === 'verified';
-    const ageGroup = this.effectiveAgeGroup(verified, record?.ageGroup);
-    const age = record?.age;
+    const age = verified
+      ? record.birthDate
+        ? ageFromBirthDate(record.birthDate, ts, 'Asia/Shanghai')
+        : record.age
+      : undefined;
+    const ageGroup = this.effectiveAgeGroup(
+      verified,
+      age !== undefined ? ageGroupOf(age, 18) : record?.birthDate ? 'unknown' : record?.ageGroup
+    );
 
     const limit = resolvePaymentLimit(this.policy, { age, ageGroup });
-    const monthKey = monthKeyOf(ts, this.policy.curfew.timezone);
+    const monthKey = monthKeyOf(ts, 'Asia/Shanghai');
     const monthSpent = await this.store.store.getPayment(userId, monthKey);
 
     let reason: PaymentDenyReason | undefined;
-    if (!verified && !this.cfg.devMode && this.runtime.unverifiedPolicy === 'deny') {
+    if (!verified && !this.cfg.devMode) {
       reason = 'NOT_VERIFIED';
     } else if (limit.singleLimit >= 0 && amount > limit.singleLimit) {
       reason = 'SINGLE_LIMIT_EXCEEDED';
-    } else if (limit.monthlyLimit >= 0 && monthSpent + amount > limit.monthlyLimit) {
+    } else if (limit.monthlyLimit >= 0 && amount > limit.monthlyLimit - monthSpent) {
       reason = 'MONTHLY_LIMIT_EXCEEDED';
     }
 
@@ -864,13 +871,20 @@ class AntiAddictionModuleImpl implements AntiAddictionModule, AntiAddictionAdmin
   async reportPayment(params: PaymentReportParams): Promise<void> {
     this.assertOpen();
     this.assertPaymentParams(params);
+    if (typeof params.orderId !== 'string' || !params.orderId.trim() || params.orderId.length > 128) {
+      throw new InvalidArgumentError('orderId 必须是 1–128 字符的非空订单号');
+    }
+    if (params.timestamp === undefined || params.timestamp > this.cfg.clock()) {
+      throw new InvalidArgumentError('timestamp 必须是已发生的实际支付时间（毫秒）');
+    }
     const ts = this.now(params.timestamp);
-    const monthKey = monthKeyOf(ts, this.policy.curfew.timezone);
+    const monthKey = monthKeyOf(ts, 'Asia/Shanghai');
     const total = await this.store.store.addPayment(
       params.userId,
       monthKey,
       params.amount,
-      this.runtime.paymentMonthTtlSeconds
+      this.runtime.paymentMonthTtlSeconds,
+      params.orderId
     );
     await this.audit('payment_reported', {
       userId: params.userId,
@@ -1211,8 +1225,12 @@ class AntiAddictionModuleImpl implements AntiAddictionModule, AntiAddictionAdmin
     if (!Number.isFinite(params.amount) || params.amount <= 0) {
       throw new InvalidArgumentError(`amount 必须是正数（单位：分），当前为 ${String(params.amount)}`);
     }
-    if (!Number.isInteger(params.amount)) {
-      throw new InvalidArgumentError(`amount 必须是整数（单位：分），当前为 ${params.amount}`);
+    if (!Number.isSafeInteger(params.amount)) {
+      throw new InvalidArgumentError(`amount 必须是整数且处于安全范围（单位：分），当前为 ${params.amount}`);
+    }
+    if (params.timestamp !== undefined &&
+      (!Number.isSafeInteger(params.timestamp) || params.timestamp < 0 || params.timestamp > 8640000000000000)) {
+      throw new InvalidArgumentError('timestamp 必须是有效的非负整数毫秒时间戳');
     }
   }
 

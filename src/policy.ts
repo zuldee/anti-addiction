@@ -45,6 +45,7 @@ export const DEFAULT_POLICY: AntiAddictionPolicy = {
     },
   ],
 
+  // 国新出发〔2019〕34号第三条，2021年通知未修改消费限额（来源见 README）。
   paymentLimits: [
     // 未满 8 周岁：不允许充值
     { ageRange: { min: 0, max: 7 }, singleLimit: 0, monthlyLimit: 0 },
@@ -293,15 +294,31 @@ export function validatePolicy(policy: AntiAddictionPolicy): string[] {
     errors.push('paymentLimits 必须是非空数组');
   } else {
     for (const rule of policy.paymentLimits) {
+      if (!rule || typeof rule !== 'object') {
+        errors.push('paymentLimits 规则必须是对象');
+        continue;
+      }
       const { min, max } = rule.ageRange ?? { min: NaN, max: NaN };
-      if (!Number.isInteger(min) || !Number.isInteger(max) || min > max) {
+      if (!Number.isSafeInteger(min) || !Number.isSafeInteger(max) || min < 0 || min > max) {
         errors.push(`paymentLimits.ageRange 非法: ${JSON.stringify(rule.ageRange)}`);
       }
-      if (typeof rule.singleLimit !== 'number' || rule.singleLimit < -1) {
+      if (!Number.isSafeInteger(rule.singleLimit) || rule.singleLimit < -1) {
         errors.push(`paymentLimits.singleLimit 非法: ${String(rule.singleLimit)}`);
       }
-      if (typeof rule.monthlyLimit !== 'number' || rule.monthlyLimit < -1) {
+      if (!Number.isSafeInteger(rule.monthlyLimit) || rule.monthlyLimit < -1) {
         errors.push(`paymentLimits.monthlyLimit 非法: ${String(rule.monthlyLimit)}`);
+      }
+      if (min < 18) {
+        const singleLimit = min < 8 ? 0 : min < 16 ? 5000 : 10000;
+        const monthlyLimit = min < 8 ? 0 : min < 16 ? 20000 : 40000;
+        if (rule.singleLimit < 0 || rule.singleLimit > singleLimit || rule.monthlyLimit < 0 || rule.monthlyLimit > monthlyLimit) {
+          errors.push('paymentLimits 不得放宽国新出发〔2019〕34号规定的未成年人消费限额');
+        }
+      }
+    }
+    for (let age = 0; age < 18; age++) {
+      if (!policy.paymentLimits.some((rule) => rule?.ageRange && age >= rule.ageRange.min && age <= rule.ageRange.max)) {
+        errors.push(`paymentLimits 缺少 ${age} 周岁的规则`);
       }
     }
   }

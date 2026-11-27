@@ -89,6 +89,9 @@ export function validateRuntimeConfig(
   check(runtime.sessionTtlSeconds, 'runtime.sessionTtlSeconds');
   check(runtime.realNamePendingTtlSeconds, 'runtime.realNamePendingTtlSeconds');
   check(runtime.paymentMonthTtlSeconds, 'runtime.paymentMonthTtlSeconds');
+  if (!Number.isSafeInteger(runtime.paymentMonthTtlSeconds) || runtime.paymentMonthTtlSeconds < 31 * 86400) {
+    errors.push('runtime.paymentMonthTtlSeconds 必须是至少 31 天的整数秒，不能在自然月内丢失累计额度');
+  }
   check(runtime.auditTtlSeconds, 'runtime.auditTtlSeconds');
   check(runtime.forceDisconnectGraceMs, 'runtime.forceDisconnectGraceMs', true);
   check(runtime.maxAuditEvents, 'runtime.maxAuditEvents');

@@ -32,7 +32,7 @@ src/
 │   ├── manualRealName.ts     # 手动填写实名信息的场景集合（pnpm example:realname）
 │   └── holidayCalendar.ts    # 节假日可玩 / 调休补班不可玩（pnpm example:holiday）
 ├── tools/checkCalendar.ts    # 节假日日历校验工具（pnpm calendar:check）
-└── test/                     # node:test 单元测试（112 个用例）
+└── test/                     # node:test 单元测试与可选真实 Redis 集成测试
 
 calendars/
 └── holidays.json             # 节假日 + 调休日历（跨年份，往数组里追加即可）
@@ -43,7 +43,7 @@ calendars/
 ```bash
 pnpm install        # 仅需 @types/node / typescript / ioredis（可选）
 pnpm build          # 产出 dist/esm 与 dist/cjs
-pnpm test           # 运行 112 个单元测试
+pnpm test           # 运行单元测试（真实 Redis 集成测试需显式启用）
 pnpm example        # 运行网关集成示例（虚拟时钟，几秒跑完一整天）
 pnpm example:realname   # 运行「手动填实名信息」示例
 pnpm example:holiday    # 运行「节假日 / 调休补班」日历示例
@@ -96,8 +96,13 @@ await antiAddiction.onPlayerDisconnect({ userId, sessionId, timestamp: Date.now(
 
 // 4) 充值前 / 充值后
 const pay = await antiAddiction.checkPayment({ userId, amount: 5000 /* 分 */, orderId });
-if (pay.allowed) { /* 走支付 */ await antiAddiction.reportPayment({ userId, amount: 5000, orderId }); }
+if (pay.allowed) {
+  // 支付渠道确认成功后再上报，传入实际支付时间；重试复用原订单号、金额和时间。
+  await antiAddiction.reportPayment({ userId, amount: 5000, orderId, timestamp: paidAtMilliseconds });
+}
 ```
+
+同一用户必须串行完成检查、支付结果确认和成功上报。官方限额、幂等语义与旧版本迁移要求见 §6.3「消费额度与支付接入」。
 
 ## 3. 对外接口一览
 
@@ -242,7 +247,7 @@ const ack = await antiAddiction.submitRealNameResult({
 | 途径 | 配置 | 效果 |
 | --- | --- | --- |
 | 跳过核验 | `devMode: true` | 未实名也放行，按 `runtime.devFallbackAgeGroup`（默认 `adult`）计算 |
-| 不填也放行 | `runtime: { unverifiedPolicy: 'minor' }` | 未实名可进入，但按未成年限制（年龄未知 → 充值限额取最严档 0 元） |
+| 不填也放行 | `runtime: { unverifiedPolicy: 'minor' }` | 未实名可进入，但按未成年限制；消费在 enforce 模式下仍拒绝 |
 | 提供方固定返回 | `realNameProvider: new StaticRealNameProvider({ status: 'verified', birthDate: '2000-01-01' })` | 客户端带 `realNameToken` 连接时走该提供方（联调/压测用，禁止生产） |
 | 自定义提供方 | `realNameProvider: new MyRealNameProvider()` | **后续接入真实实名服务的位置**，实现 `RealNameProvider.verify()` |
 | 预置存储 | `store: seededStore`，或直接写 Redis 键 `aa:rn:{userId}` | 批量造数据/自动化测试，值为 `StoredRealNameRecord` 的 JSON |
@@ -278,11 +283,11 @@ const ack = await antiAddiction.submitRealNameResult({
 | `curfew.adjustedWorkdays`（扩展） | `[]` | 调休补班日日历：这些日期即使是周六/周日也不可玩（优先级最高） |
 | `curfew.timezone` | `Asia/Shanghai` | 所有「当日/当周/宵禁」判定均以此为准 |
 | `timeLimits[]` | minor 60/180，adult 无限制 | `dailyMinutes` / `weeklyMinutes` 为 -1 表示无限制；可配 `sessionMinutes` + `cooldownMinutes`（单次连续在线上限与强制休息） |
-| `paymentLimits[]` | <8 岁 0 元；8-15 岁 50/200 元；16-17 岁 100/400 元；成年不限 | 单位：分 |
+| `paymentLimits[]` | <8 岁 0 元；8-15 岁 50/200 元；16-17 岁 100/400 元；成年不限 | 单位：分；须覆盖 0–17 周岁，未成年人限额只能收紧 |
 | `heartbeatIntervalSeconds` | `30` | 同时也用于计算失联判定阈值 |
 | `warningThresholdSeconds` | `300` | 剩余时长低于该值时触发 `onTimeWarning` |
 | `bypassRoles` | — | 白名单角色（如 GM），不受实名校验/宵禁/时长限制 |
-| `ageOfMajority`（扩展） | `18` | 成年阈值，用于由年龄推导年龄区间 |
+| `ageOfMajority`（扩展） | `18` | 游戏准入成年阈值；消费按官方 18 周岁界限判断 |
 
 ### 6.2 运行时配置 `runtime`（可增量传入，并支持热更新）
 
@@ -294,12 +299,102 @@ const ack = await antiAddiction.submitRealNameResult({
 | `heartbeatTimeoutSeconds` | 心跳间隔 × 2.5 | 超过此间隔未心跳视为离线，停止计时 |
 | `paymentLimitEnabled` / `forceDisconnectEnabled` | `true` | 支付限制 / 强制下线开关 |
 | `realNameVerifyConcurrency` | `20` | 实名核验并发上限（信号量） |
-| `unverifiedPolicy`（扩展） | `deny` | 未实名处理：`deny` / `minor` |
+| `unverifiedPolicy`（扩展） | `deny` | 未实名游戏准入处理：`deny` / `minor`；消费 enforce 模式始终拒绝未实名 |
 | `devFallbackAgeGroup`（扩展） | `adult` | `devMode` 下实名结果缺失时假定的年龄区间 |
 | `forceDisconnectGraceMs`（扩展） | `3000` | 强制下线的宽限期，透传给 `onForceDisconnect` |
-| `sessionTtlSeconds` / `realNamePendingTtlSeconds` / `paymentMonthTtlSeconds` / `auditTtlSeconds` / `maxAuditEvents`（扩展） | 1 天 / 5 分钟 / 40 天 / 180 天 / 50000 | 各数据的 TTL 与审计容量 |
+| `sessionTtlSeconds` / `realNamePendingTtlSeconds` / `paymentMonthTtlSeconds` / `auditTtlSeconds` / `maxAuditEvents`（扩展） | 1 天 / 5 分钟 / 40 天 / 180 天 / 50000 | 各数据的 TTL 与审计容量；消费月账本 TTL 至少 31 天，订单去重凭证不自动过期 |
 
 环境标识 `env: 'production' | 'staging' | 'development'`；`devMode: true` 会跳过实名核验（生产环境启用时会打印告警）。
+
+### 6.3 消费额度与支付接入
+
+本包提供服务端实名、游戏时长和消费准入判定。金额统一使用人民币**分**，必须是正的安全整数。
+
+#### 官方消费标准
+
+依据[国家新闻出版署《关于防止未成年人沉迷网络游戏的通知》国新出发〔2019〕34号第三条](https://www.nppa.gov.cn/xxgk/fdzdgknr/zcfg_210/gfxwj_215/201911/t20191119_4695.html)：
+
+| 实际周岁 | 单次充值上限 | 每月累计充值上限 |
+| --- | ---: | ---: |
+| 未满 8 周岁 | 不允许付费 | 不允许付费 |
+| 已满 8 周岁，未满 16 周岁 | 50 元（5000 分） | 200 元（20000 分） |
+| 已满 16 周岁，未满 18 周岁 | 100 元（10000 分） | 400 元（40000 分） |
+| 已满 18 周岁 | 本项规定不设限 | 本项规定不设限 |
+
+[2021 年通知（国新出发〔2021〕14号）](https://www.nppa.gov.cn/xxfb/tzgs/202108/t20210830_666285.html)调整了游戏时段及实名要求，未修改上述消费金额。来源核对日期：2026-11-27。
+
+默认策略采用上述上限；`paymentLimits` 初始化和热更新只允许收紧未成年人限额，必须覆盖 0–17 周岁。非法金额、缺失年龄档和放宽限额都会抛出 `ConfigError`，失败的热更新不会生效。成年人金额配置允许 `-1` 表示不限额。
+
+消费月份固定按 `Asia/Shanghai` 的自然月划分，不受游戏宵禁时区影响。有出生日期时，每次检查重新计算当前周岁，生日当天切换档位。没有出生日期时使用实名服务提供的年龄；接入方须保证其更新及时。实名未通过时，`enforce` 模式拒绝充值；年龄未知按最严档处理。仅可信实名服务确认 `ageGroup: 'adult'` 时可以在缺少具体年龄的情况下按成年档处理。
+
+#### 检查与成功记账
+
+复用已有的 `createAntiAddictionModule` 实例，并在启动时等待 `await antiAddiction.ready()`。
+
+```ts
+// 下单前：userId 来自服务端登录身份，amount 来自服务端商品价格。
+const decision = await antiAddiction.checkPayment({
+  userId,
+  amount: amountFen,
+  orderId,
+});
+if (!decision.allowed) {
+  // 返回 decision.reason / decision.clientMessage，不创建可支付订单。
+  return decision;
+}
+
+// 渠道确认成功后：先验签、核对订单归属及实付金额，再记账。
+// 下列值必须取自可信支付记录，不能接收客户端自行提交的值。
+await antiAddiction.reportPayment({
+  userId,
+  amount: paidAmountFen,
+  orderId: paidOrderId,
+  timestamp: paidAtMilliseconds,
+});
+```
+
+`checkPayment` 只读，返回 `allowed`、拒绝原因、单笔/月上限、`monthSpent` 和 `remainingMonthlyQuota`。剩余额度是检查前的余额，检查成功不会扣减或预占。
+
+**接入方必须让同一用户的“检查 → 支付结果确定 → 成功上报”串行完成。** 异步渠道订单未确定成功或关闭前，应阻止该用户再创建新的可支付订单；支付成功但上报失败时，应重试同一笔记账，补记成功前不放行下一笔消费。连续创建多个待支付订单后再集中付款，会绕过任何只读额度检查。此包不实现渠道订单管理或额度预占。
+
+`reportPayment` 是已完成支付的事实记账，不再执行单笔/月限额拦截，以免已扣款却漏记消费。只有确认支付成功才能调用；失败、取消或尚未确认的订单不应上报。发奖失败也不能删除已付款的消费记录；本包不负责发奖去重或退款。
+
+- `orderId` 必填，为同一用户内唯一的非空字符串，长度不超过 128 字符。同一订单所有回调重试复用该值。
+- `timestamp` 必填，为实际支付发生时的整数毫秒时间戳，不能晚于服务端时钟。跨月延迟通知仍传原支付时间，不使用收到回调的时间。
+- 同一用户、同一订单、同一金额、同一支付月份重复上报不再累计；金额或月份不同则抛出 `InvalidArgumentError`。
+- Redis 写入结果不确定时，可以使用原参数重试；订单凭证和累计金额通过同一 Lua 脚本原子写入。
+- 存储不可用或金额账本异常会抛错，接入方应拒绝新增支付并安排重试，不应将错误转换为允许消费。
+
+`monitor` 模式保留允许结果，同时返回拒绝原因和 `monitorOnly`；`disabled`、`paymentLimitEnabled: false` 会直接放行，`devMode` 允许开发用实名回退。这些开关仍保留原有行为，正式执行限额时使用 `enforce`、`paymentLimitEnabled: true`、`devMode: false`。成功上报在任何模式下仍记账。
+
+#### 存储与迁移
+
+同一企业提供的付费游戏服务需要合并计算额度。多服、多游戏实例应使用同一 Redis 存储、相同 `keyPrefix` 和企业范围统一的 `userId`；多个游戏账号属于同一实名用户时，应由接入层归一到同一计费用户，不能按角色或服务器拆开额度。订单号在该计费用户范围内也必须唯一。
+
+月账本沿用 `{keyPrefix}pay:{userId}:{YYYY-MM}`，默认 TTL 为 40 天，可配置但不得少于 31 天。新增 `{keyPrefix}pay-order:{userId}:{orderId}` 保存订单金额和支付月份，**不会自动过期**，以防数月后的旧回调重新记账。应将这些凭证纳入容量规划；只有永久停止接受对应订单重试后，才可另行制定清理策略。Redis 必须启用合适的持久化并避免淘汰额度/订单键；内存实现仅供开发测试，重启会丢失全部账目。
+
+本次接口收紧：
+
+1. 旧 `reportPayment` 调用必须补齐 `orderId` 和实际支付 `timestamp`，不能再匿名累计。
+2. 自定义 `AntiAddictionStore.addPayment` 新增必填第五个参数 `orderId`，必须实现原子去重、冲突拒绝及不过期的订单凭证；不能忽略新参数。内置 MemoryStore 和 RedisStore 已实现。
+3. 旧月累计键继续读取。旧版本已累计的付款没有订单凭证，**不能直接重放旧成功通知**，否则首次经过新接口时仍会再次计入；切换前应对账并在支付端过滤这些历史订单。
+4. 曾使用非北京时间统计消费的部署，切换前需要按实际支付时间对账修正月归属；本包不自动迁移历史统计。
+
+本包需要由游戏服务接入成功回调记账及串行支付流程，端到端的月度消费限制才会生效。
+
+#### 验证
+
+```powershell
+pnpm test
+pnpm build
+
+# 可选：连接本机 127.0.0.1:6379 的测试 Redis，执行真实 Lua 集成测试。
+# 测试使用随机 aa-test: 前缀并清理自己创建的键。
+$env:ANTI_ADDICTION_TEST_REDIS = '1'
+pnpm test
+```
+
+测试覆盖年龄切档、单笔/月度边界、自然月切换、重复及延迟通知、丢失写入响应后的重试、非法金额/时间/策略、Redis 账本损坏和数值溢出。未显式启用 Redis 测试时，其余测试均使用内存存储或假客户端。
 
 ## 7. 节假日可玩 / 调休补班不可玩
 
@@ -456,6 +551,7 @@ antiAddiction.updatePolicy({ version: '2026.01', curfew: calendarFromConfigCente
 | `ConnectResult` / `HeartbeatResult` | 增加 `monitorOnly`、`todayPlayedSeconds`、`weekPlayedSeconds`、`forceDisconnectAt`、`clientDriftSeconds`、`secondsUntilNextWindow` 等扩展字段 |
 | `AntiAddictionModule` | 增加 `checkPlayEligibility()`、`ready()`、`updateRuntimeConfig()`、`getRealNameStatus()`、`clearRealNameCache()`、`setEventHandlers()` 等扩展方法 |
 | 存储抽象 | 文档直接用 Redis；实现上抽象出 `AntiAddictionStore`，便于测试与替换后端 |
+| 消费记账 | `reportPayment` 必须携带订单号和实际支付时间；按北京时间自然月累计并永久去重订单，`checkPayment` 为只读检查；详见 §6.3 |
 | 单次连续在线 | 文档 `sessionMinutes` / `cooldownMinutes` 可选字段已实现（超时强制下线并进入冷却） |
 | 节假日 / 调休 | 文档只定义了「每周几 + 时间段」；实现上扩展了 `curfew.holidays`（法定节假日可玩）与 `curfew.adjustedWorkdays`（调休补班不可玩）日历，支持区间、按假期覆盖时段、`updatePolicy()` 每年热更新 |
 | 实名缓存 TTL | 仅用于未配置 `RealNameRepository` 的兼容模式；持久化模式下缓存过期不改变认证事实 |
@@ -465,7 +561,7 @@ antiAddiction.updatePolicy({ version: '2026.01', curfew: calendarFromConfigCente
 ## 12. 测试
 
 ```bash
-pnpm test              # 112 个单元测试
+pnpm test              # 单元测试；真实 Redis 集成测试启用方式见 §6.3
 pnpm example           # 网关集成示例（含强制下线、充值限制、审计导出）
 pnpm example:realname  # 手动填写实名信息的场景演示
 pnpm example:holiday   # 节假日 / 调休补班日历演示

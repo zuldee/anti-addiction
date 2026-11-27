@@ -10,7 +10,9 @@ import {
   TEEN_BIRTH_DATE,
   createHarness,
   findAudit,
+  cst,
 } from './helpers.js';
+import { DEFAULT_POLICY } from '../policy.js';
 
 describe('充值限制：未实名', () => {
   test('未实名玩家不允许充值', async () => {
@@ -61,15 +63,15 @@ describe('充值限制：未成年人档位', () => {
     const h = createHarness();
     await h.submit(1, { status: 'verified', birthDate: MINOR_BIRTH_DATE });
 
-    await h.module.reportPayment({ userId: 1, amount: 5000, orderId: 'o1' });
-    await h.module.reportPayment({ userId: 1, amount: 5000, orderId: 'o2' });
+    await h.module.reportPayment({ userId: 1, amount: 5000, orderId: 'o1', timestamp: h.now() });
+    await h.module.reportPayment({ userId: 1, amount: 5000, orderId: 'o2', timestamp: h.now() });
 
     const afterTwo = await h.module.checkPayment({ userId: 1, amount: 5000 });
     assert.equal(afterTwo.allowed, true);
     assert.equal(afterTwo.monthSpent, 10000);
     assert.equal(afterTwo.remainingMonthlyQuota, 10000);
 
-    await h.module.reportPayment({ userId: 1, amount: 10000, orderId: 'o3' });
+    await h.module.reportPayment({ userId: 1, amount: 10000, orderId: 'o3', timestamp: h.now() });
     const exhausted = await h.module.checkPayment({ userId: 1, amount: 100 });
     assert.equal(exhausted.allowed, false);
     assert.equal(exhausted.reason, 'MONTHLY_LIMIT_EXCEEDED');
@@ -127,7 +129,7 @@ describe('充值限制：成年人与开关', () => {
   test('月累计按自然月隔离（跨月重置）', async () => {
     const h = createHarness();
     await h.submit(1, { status: 'verified', birthDate: MINOR_BIRTH_DATE });
-    await h.module.reportPayment({ userId: 1, amount: 20000 });
+    await h.module.reportPayment({ userId: 1, amount: 20000, orderId: 'may', timestamp: h.now() });
 
     const may = await h.module.checkPayment({ userId: 1, amount: 100 });
     assert.equal(may.allowed, false);
@@ -153,15 +155,15 @@ describe('充值限制：成年人与开关', () => {
       /amount 必须是整数/
     );
     await assert.rejects(
-      () => h.module.reportPayment({ userId: 0, amount: 100 }),
+      () => h.module.reportPayment({ userId: 0, amount: 100, orderId: 'invalid', timestamp: h.now() }),
       /userId 必须是正整数/
     );
     await assert.rejects(
-      () => h.module.reportPayment({ userId: 1.5, amount: 100 }),
+      () => h.module.reportPayment({ userId: 1.5, amount: 100, orderId: 'invalid', timestamp: h.now() }),
       /userId 必须是整数/
     );
     await assert.rejects(
-      () => h.module.reportPayment({ userId: '10086' as unknown as number, amount: 100 }),
+      () => h.module.reportPayment({ userId: '10086' as unknown as number, amount: 100, orderId: 'invalid', timestamp: h.now() }),
       /userId 必须是数字/
     );
   });
@@ -173,5 +175,103 @@ describe('模块运行模式：disabled 时充值不拦截', () => {
     const result = await h.module.checkPayment({ userId: 1, amount: 100 });
     assert.equal(result.allowed, true);
     assert.equal(result.singleLimit, -1);
+  });
+});
+
+describe('消费额度边界与订单记账', () => {
+  test('生日当天按北京时间切换 8、16、18 周岁档位，缓存年龄不阻止切档', async () => {
+    for (const [birthDate, before, after] of [
+      ['2017-05-02', 0, 5000],
+      ['2009-05-02', 5000, 10000],
+      ['2007-05-02', 10000, -1],
+    ] as const) {
+      const h = createHarness({ startTime: cst(2025, 5, 1, 23, 59, 59) });
+      await h.submit(1, { status: 'verified', birthDate });
+      assert.equal((await h.module.checkPayment({ userId: 1, amount: 1 })).singleLimit, before);
+      h.advance(1);
+      const result = await h.module.checkPayment({ userId: 1, amount: 1 });
+      assert.equal(result.singleLimit, after);
+      assert.equal(result.ageGroup, after === -1 ? 'adult' : 'minor');
+    }
+  });
+
+  test('同一订单重复上报只扣一次额度，金额或支付月份冲突时拒绝', async () => {
+    const h = createHarness();
+    await h.submit(1, { status: 'verified', birthDate: MINOR_BIRTH_DATE });
+    const payment = { userId: 1, amount: 5000, orderId: 'paid-once', timestamp: h.now() };
+    await Promise.all([h.module.reportPayment(payment), h.module.reportPayment(payment)]);
+    await h.module.reportPayment(payment);
+    assert.equal((await h.module.checkPayment({ userId: 1, amount: 1 })).monthSpent, 5000);
+    await assert.rejects(h.module.reportPayment({ ...payment, amount: 4999 }), /订单/);
+    h.setTime(cst(2025, 6, 1));
+    await h.module.reportPayment(payment);
+    await assert.rejects(h.module.reportPayment({ ...payment, timestamp: h.now() }), /订单/);
+    assert.equal((await h.module.checkPayment({ userId: 1, amount: 1 })).monthSpent, 0);
+  });
+
+  test('支付按北京时间自然月归属，不随游戏宵禁时区变化', async () => {
+    const h = createHarness({ policy: { curfew: { timezone: 'UTC' } }, startTime: cst(2025, 6, 1) });
+    await h.submit(1, { status: 'verified', birthDate: MINOR_BIRTH_DATE });
+    await h.module.reportPayment({ userId: 1, amount: 5000, orderId: 'may', timestamp: cst(2025, 5, 31, 23, 59, 59) });
+    assert.equal((await h.module.checkPayment({ userId: 1, amount: 5000 })).monthSpent, 0);
+    await h.module.reportPayment({ userId: 1, amount: 5000, orderId: 'june', timestamp: h.now() });
+    assert.equal((await h.module.checkPayment({ userId: 1, amount: 5000 })).monthSpent, 5000);
+  });
+
+  test('月账本到期后，迟到的重复通知也不会重新累计', async () => {
+    const h = createHarness();
+    const payment = { userId: 1, amount: 5000, orderId: 'late-retry', timestamp: h.now() };
+    await h.module.reportPayment(payment);
+    h.advance(41 * 86400);
+    await h.module.reportPayment(payment);
+    assert.equal(await h.store.getPayment(1, '2025-05'), 0);
+  });
+
+  test('写入已成功但响应丢失，重试仍只累计一次', async () => {
+    const h = createHarness();
+    const payment = { userId: 1, amount: 5000, orderId: 'lost-ack', timestamp: h.now() };
+    const addPayment = h.store.addPayment.bind(h.store);
+    h.store.addPayment = async (...args) => { await addPayment(...args); throw new Error('ack lost'); };
+    await assert.rejects(h.module.reportPayment(payment), /ack lost/);
+    h.store.addPayment = addPayment;
+    await h.module.reportPayment(payment);
+    assert.equal(await h.store.getPayment(1, '2025-05'), 5000);
+  });
+
+  test('年龄已知但实名失败时，minor 降级策略也不能放行充值', async () => {
+    const h = createHarness({ runtime: { unverifiedPolicy: 'minor' } });
+    await h.submit(1, { status: 'rejected', age: 30 });
+    const result = await h.module.checkPayment({ userId: 1, amount: 100 });
+    assert.equal(result.allowed, false);
+    assert.equal(result.reason, 'NOT_VERIFIED');
+  });
+
+  test('拒绝不安全整数、非法时间和缺少订单身份的上报', async () => {
+    const h = createHarness();
+    await assert.rejects(h.module.checkPayment({ userId: 1, amount: Number.MAX_SAFE_INTEGER + 1 }), /amount/);
+    for (const timestamp of [NaN, Infinity, -1, 1.5, 8640000000000001]) {
+      await assert.rejects(h.module.checkPayment({ userId: 1, amount: 1, timestamp }), /timestamp/);
+    }
+    for (const orderId of ['', ' ', 12, undefined]) {
+      await assert.rejects(h.module.reportPayment({ userId: 1, amount: 1, orderId, timestamp: h.now() } as any), /orderId/);
+    }
+    await assert.rejects(h.module.reportPayment({ userId: 1, amount: 1, orderId: 'missing-time' } as any), /timestamp/);
+    await assert.rejects(h.module.reportPayment({ userId: 1, amount: 1, orderId: 'future', timestamp: h.now() + 1 }), /timestamp/);
+  });
+
+  test('配置与热更新不能放宽官方限额，非法金额不能绕过比较', async () => {
+    const h = createHarness();
+    for (const singleLimit of [NaN, Infinity, 1.5, -0.5, -1, 5001]) {
+      const paymentLimits = structuredClone(DEFAULT_POLICY.paymentLimits);
+      paymentLimits[1]!.singleLimit = singleLimit;
+      assert.throws(() => h.module.updatePolicy({ paymentLimits }), /paymentLimits/);
+    }
+    const paymentLimits = structuredClone(DEFAULT_POLICY.paymentLimits);
+    paymentLimits[1]!.singleLimit = 3000;
+    paymentLimits[1]!.monthlyLimit = 12000;
+    h.module.updatePolicy({ paymentLimits });
+    await h.submit(1, { status: 'verified', birthDate: MINOR_BIRTH_DATE });
+    assert.equal((await h.module.checkPayment({ userId: 1, amount: 3001 })).allowed, false);
+    assert.throws(() => h.module.updateRuntimeConfig({ paymentMonthTtlSeconds: 60 }), /paymentMonthTtlSeconds/);
   });
 });

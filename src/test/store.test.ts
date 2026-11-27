@@ -59,6 +59,18 @@ class FakeRedis implements RedisLikeClient {
     const argv = args.slice(numKeys);
     const delta = Number(argv[0]);
     const ttl = Number(argv[1]);
+    if (argv.length === 3) {
+      const receipt = String(argv[2]);
+      const previous = this.strings.get(keys[1]!);
+      const spent = Number(this.strings.get(keys[0]!) ?? 0);
+      if (previous !== undefined) return previous === receipt ? spent : -1;
+      const total = spent + delta;
+      if (!Number.isSafeInteger(total) || total < 0) return -2;
+      this.strings.set(keys[0]!, String(total));
+      this.strings.set(keys[1]!, receipt);
+      this.ttls.set(keys[0]!, ttl);
+      return total;
+    }
     return keys.map((key) => {
       const next = Number(this.strings.get(key) ?? 0) + delta;
       this.strings.set(key, String(next));
@@ -216,8 +228,8 @@ describe('RedisStore：键布局与原子累加', () => {
     const client = new FakeRedis();
     const store = new RedisStore(client);
 
-    assert.equal(await store.addPayment(1, '2025-05', 5000, 40 * 24 * 3600), 5000);
-    assert.equal(await store.addPayment(1, '2025-05', 1500, 40 * 24 * 3600), 6500);
+    assert.equal(await store.addPayment(1, '2025-05', 5000, 40 * 24 * 3600, 'first'), 5000);
+    assert.equal(await store.addPayment(1, '2025-05', 1500, 40 * 24 * 3600, 'second'), 6500);
     assert.equal(await store.getPayment(1, '2025-05'), 6500);
     assert.equal(await store.getPayment(1, '2025-06'), 0);
     assert.equal(client.ttls.get('aa:pay:1:2025-05'), 40 * 24 * 3600);

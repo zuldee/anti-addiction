@@ -187,12 +187,10 @@ export function ageFromBirthDate(birthDate: string, now: number, timeZone: strin
   const year = Number(match[1]);
   const month = Number(match[2]);
   const day = Number(match[3]);
-  if (month < 1 || month > 12 || day < 1 || day > 31) return undefined;
+  if (!isValidCalendarDate(birthDate.trim())) return undefined;
   const nowParts = getZonedParts(now, timeZone);
-  const nowMinutes = daysSinceEpoch(nowParts.year, nowParts.month, nowParts.day);
-  const birthMinutes = daysSinceEpoch(year, month, day);
-  if (!Number.isFinite(birthMinutes)) return undefined;
-  const age = Math.floor((nowMinutes - birthMinutes) / 365.2425);
+  const birthdayPending = nowParts.month < month || (nowParts.month === month && nowParts.day < day);
+  const age = nowParts.year - year - (birthdayPending ? 1 : 0);
   if (age < 0 || age > 150) return undefined;
   return age;
 }

@@ -123,7 +123,9 @@ describe('宵禁窗口', () => {
 describe('年龄推导', () => {
   test('周岁按生日当天进位', () => {
     assert.equal(ageFromBirthDate('2012-05-01', cst(2025, 5, 2, 0, 0, 0), 'Asia/Shanghai'), 13);
-    assert.equal(ageFromBirthDate('2012-05-01', cst(2025, 5, 1, 0, 0, 0), 'Asia/Shanghai'), 12);
+    assert.equal(ageFromBirthDate('2012-05-01', cst(2025, 5, 1, 0, 0, 0), 'Asia/Shanghai'), 13);
+    assert.equal(ageFromBirthDate('2012-05-01', cst(2025, 4, 30, 23, 59, 59), 'Asia/Shanghai'), 12);
+    assert.equal(ageFromBirthDate('2012-02-30', cst(2025, 5, 2), 'Asia/Shanghai'), undefined);
     assert.equal(ageFromBirthDate('1990-01-01', cst(2025, 5, 2, 0, 0, 0), 'Asia/Shanghai'), 35);
   });
 

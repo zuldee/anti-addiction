@@ -225,7 +225,7 @@ export interface AntiAddictionRuntimeConfig {
   /** 扩展：实名结果 pending 状态的缓存 TTL（秒），默认 300，避免重复请求认证服务 */
   realNamePendingTtlSeconds: number;
 
-  /** 扩展：月度累计消费数据 TTL（秒），默认 40 天 */
+  /** 月度累计消费数据 TTL（整数秒），至少 31 天，默认 40 天；订单去重记录不自动过期 */
   paymentMonthTtlSeconds: number;
 
   /** 扩展：审计日志 TTL（秒），默认 180 天（监管留痕） */
@@ -405,9 +405,10 @@ export interface PaymentReportParams {
   userId: number;
   /** 本次充值金额（分） */
   amount: number;
-  orderId?: string;
-  /** 缺省时取模块时钟（扩展） */
-  timestamp?: number;
+  /** 同一用户内唯一的支付订单号，成功回调重试必须复用 */
+  orderId: string;
+  /** 渠道确认的实际支付时间（毫秒），重试时保持不变，不能使用回调接收时间 */
+  timestamp: number;
 }
 
 export interface PaymentCheckResult {
@@ -683,11 +684,13 @@ export interface AntiAddictionStore {
   ): Promise<PlaytimeSnapshot>;
   getPlaytime(userId: number, keys: PlaytimeKeys): Promise<PlaytimeSnapshot>;
 
+  /** 原子累计并按 userId + orderId 永久去重；相同订单的金额或月份不一致时必须拒绝 */
   addPayment(
     userId: number,
     monthKey: string,
     amountCents: number,
-    ttlSeconds: number
+    ttlSeconds: number,
+    orderId: string
   ): Promise<number>;
   getPayment(userId: number, monthKey: string): Promise<number>;
 
@@ -882,10 +885,10 @@ export interface AntiAddictionModule {
   /** 玩家断开连接时调用，结算本次会话时长 */
   onPlayerDisconnect(params: DisconnectParams): Promise<void>;
 
-  /** 充值前调用，检查该玩家是否允许本次消费 */
+  /** 充值前只读检查，不预占额度；调用方须串行完成同一用户的检查、支付、上报 */
   checkPayment(params: PaymentCheckParams): Promise<PaymentCheckResult>;
 
-  /** 充值完成后上报，更新累计消费金额 */
+  /** 充值成功后按订单幂等记账，不重新拒绝已发生的消费；必须携带实际支付时间 */
   reportPayment(params: PaymentReportParams): Promise<void>;
 
   /** 动态更新策略（不重启服务） */

@@ -23,7 +23,7 @@ import type {
   StoredRealNameRecord,
   StoredSessionState,
 } from '../types.js';
-import { StoreError } from '../errors.js';
+import { InvalidArgumentError, StoreError } from '../errors.js';
 import { createStoreKeys, type StoreKeys } from './keys.js';
 
 /**
@@ -38,6 +38,22 @@ redis.call('EXPIRE', KEYS[1], ttl)
 local week = redis.call('INCRBY', KEYS[2], delta)
 redis.call('EXPIRE', KEYS[2], ttl)
 return {day, week}
+`;
+
+// 同时保存月累计与永久订单凭证，避免回调重试重复记账；仅月累计设置 TTL。
+const ADD_PAYMENT_LUA = `
+local previous = redis.call('GET', KEYS[2])
+local spent = tonumber(redis.call('GET', KEYS[1]) or '0')
+if not spent or spent < 0 or spent % 1 ~= 0 or spent > 9007199254740991 then return -2 end
+if previous then
+  if previous ~= ARGV[3] then return -1 end
+  return spent
+end
+local total = spent + tonumber(ARGV[1])
+if total > 9007199254740991 then return -2 end
+redis.call('MSET', KEYS[1], string.format('%.0f', total), KEYS[2], ARGV[3])
+redis.call('EXPIRE', KEYS[1], ARGV[2])
+return total
 `;
 
 export interface RedisStoreOptions extends RedisConfig {
@@ -174,17 +190,31 @@ export class RedisStore implements AntiAddictionStore {
     userId: number,
     monthKey: string,
     amountCents: number,
-    ttlSeconds: number
+    ttlSeconds: number,
+    orderId: string
   ): Promise<number> {
     const key = this.keys.payment(userId, monthKey);
-    const total = await this.client.incrby(key, Math.max(0, Math.round(amountCents)));
-    await this.client.expire(key, Math.max(1, Math.floor(ttlSeconds)));
-    return Number(total);
+    const total = Number(await this.client.eval(
+      ADD_PAYMENT_LUA,
+      2,
+      key,
+      this.keys.paymentOrder(userId, orderId),
+      amountCents,
+      Math.max(1, Math.floor(ttlSeconds)),
+      JSON.stringify({ monthKey, amount: amountCents })
+    ));
+    if (total === -1) throw new InvalidArgumentError('订单已上报，金额或支付月份不一致');
+    if (!Number.isSafeInteger(total) || total < 0) throw new StoreError('月消费累计金额非法或超出安全整数范围');
+    return total;
   }
 
   async getPayment(userId: number, monthKey: string): Promise<number> {
     const raw = await this.client.get(this.keys.payment(userId, monthKey));
-    return Number(raw ?? 0) || 0;
+    const total = Number(raw ?? 0);
+    if ((raw !== null && !/^\d+$/.test(raw)) || !Number.isSafeInteger(total) || total < 0) {
+      throw new StoreError('月消费累计金额非法');
+    }
+    return total;
   }
 
   /* ---------------- 冷却 / 豁免 ---------------- */

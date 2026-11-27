@@ -13,6 +13,7 @@ export interface StoreKeys {
   dayPlaytime(userId: number, dayKey: string): string;
   weekPlaytime(userId: number, weekKey: string): string;
   payment(userId: number, monthKey: string): string;
+  paymentOrder(userId: number, orderId: string): string;
   cooldown(userId: number): string;
   exemption(userId: number): string;
   audit(): string;
@@ -27,6 +28,7 @@ export function createStoreKeys(prefix: string = DEFAULT_KEY_PREFIX): StoreKeys 
     dayPlaytime: (userId, dayKey) => `${p}pt:${userId}:d:${dayKey}`,
     weekPlaytime: (userId, weekKey) => `${p}pt:${userId}:w:${weekKey}`,
     payment: (userId, monthKey) => `${p}pay:${userId}:${monthKey}`,
+    paymentOrder: (userId, orderId) => `${p}pay-order:${userId}:${orderId}`,
     cooldown: (userId) => `${p}cd:${userId}`,
     exemption: (userId) => `${p}ex:${userId}`,
     audit: () => `${p}audit`,

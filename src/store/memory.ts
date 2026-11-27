@@ -19,6 +19,7 @@ import type {
   StoredSessionState,
 } from '../types.js';
 import { createStoreKeys, type StoreKeys } from './keys.js';
+import { InvalidArgumentError, StoreError } from '../errors.js';
 
 interface Entry {
   value: string;
@@ -179,11 +180,22 @@ export class MemoryStore implements AntiAddictionStore {
     userId: number,
     monthKey: string,
     amountCents: number,
-    ttlSeconds: number
+    ttlSeconds: number,
+    orderId: string
   ): Promise<number> {
     const key = this.keys.payment(userId, monthKey);
-    const total = (this.read<number>(key) ?? 0) + Math.max(0, Math.round(amountCents));
+    const orderKey = this.keys.paymentOrder(userId, orderId);
+    const receipt = JSON.stringify({ monthKey, amount: amountCents });
+    const previous = this.read<string>(orderKey);
+    if (previous !== null) {
+      if (previous !== receipt) throw new InvalidArgumentError('订单已上报，金额或支付月份不一致');
+      return this.read<number>(key) ?? 0;
+    }
+    const total = (this.read<number>(key) ?? 0) + amountCents;
+    if (!Number.isSafeInteger(total) || total < 0) throw new StoreError('月消费累计金额超出安全整数范围');
     this.write(key, total, ttlSeconds);
+    // 订单回调可以晚于月账本 TTL，去重凭证不能随月账本过期。
+    this.write(orderKey, receipt);
     return total;
   }
 

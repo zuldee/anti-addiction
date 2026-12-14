@@ -195,7 +195,7 @@ describe('消费额度边界与订单记账', () => {
     }
   });
 
-  test('同一订单重复上报只扣一次额度，金额或支付月份冲突时拒绝', async () => {
+  test('同一订单重复上报只扣一次额度，金额或订单创建月份冲突时拒绝', async () => {
     const h = createHarness();
     await h.submit(1, { status: 'verified', birthDate: MINOR_BIRTH_DATE });
     const payment = { userId: 1, amount: 5000, orderId: 'paid-once', timestamp: h.now() };
@@ -216,6 +216,16 @@ describe('消费额度边界与订单记账', () => {
     assert.equal((await h.module.checkPayment({ userId: 1, amount: 5000 })).monthSpent, 0);
     await h.module.reportPayment({ userId: 1, amount: 5000, orderId: 'june', timestamp: h.now() });
     assert.equal((await h.module.checkPayment({ userId: 1, amount: 5000 })).monthSpent, 5000);
+  });
+
+  test('游戏服回拨时间后仍按订单创建月份记账，重复上报只累计一次', async () => {
+    const h = createHarness({ startTime: cst(2025, 6, 1) });
+    const payment = { userId: 1, amount: 5000, orderId: 'clock-rollback', timestamp: h.now() };
+    h.setTime(cst(2025, 5, 31));
+    await h.module.reportPayment(payment);
+    await h.module.reportPayment(payment);
+    assert.equal(await h.store.getPayment(1, '2025-06'), 5000);
+    assert.equal(await h.store.getPayment(1, '2025-05'), 0);
   });
 
   test('月账本到期后，迟到的重复通知也不会重新累计', async () => {
@@ -256,7 +266,9 @@ describe('消费额度边界与订单记账', () => {
       await assert.rejects(h.module.reportPayment({ userId: 1, amount: 1, orderId, timestamp: h.now() } as any), /orderId/);
     }
     await assert.rejects(h.module.reportPayment({ userId: 1, amount: 1, orderId: 'missing-time' } as any), /timestamp/);
-    await assert.rejects(h.module.reportPayment({ userId: 1, amount: 1, orderId: 'future', timestamp: h.now() + 1 }), /timestamp/);
+    for (const timestamp of [NaN, Infinity, -1, 1.5, 8640000000000001]) {
+      await assert.rejects(h.module.reportPayment({ userId: 1, amount: 1, orderId: 'invalid-time', timestamp }), /timestamp/);
+    }
   });
 
   test('配置与热更新不能放宽官方限额，非法金额不能绕过比较', async () => {

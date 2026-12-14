@@ -188,7 +188,7 @@ export class MemoryStore implements AntiAddictionStore {
     const receipt = JSON.stringify({ monthKey, amount: amountCents });
     const previous = this.read<string>(orderKey);
     if (previous !== null) {
-      if (previous !== receipt) throw new InvalidArgumentError('订单已上报，金额或支付月份不一致');
+      if (previous !== receipt) throw new InvalidArgumentError('订单已上报，金额或订单创建月份不一致');
       return this.read<number>(key) ?? 0;
     }
     const total = (this.read<number>(key) ?? 0) + amountCents;

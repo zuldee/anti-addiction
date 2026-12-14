@@ -95,10 +95,11 @@ const beat = await antiAddiction.onHeartbeat({ userId, sessionId, timestamp: Dat
 await antiAddiction.onPlayerDisconnect({ userId, sessionId, timestamp: Date.now(), reason: 'client_close' });
 
 // 4) 充值前 / 充值后
-const pay = await antiAddiction.checkPayment({ userId, amount: 5000 /* 分 */, orderId });
+const createdAtMilliseconds = Date.now(); // 创建订单时保存，成功记账复用
+const pay = await antiAddiction.checkPayment({ userId, amount: 5000 /* 分 */, orderId, timestamp: createdAtMilliseconds });
 if (pay.allowed) {
-  // 支付渠道确认成功后再上报，传入实际支付时间；重试复用原订单号、金额和时间。
-  await antiAddiction.reportPayment({ userId, amount: 5000, orderId, timestamp: paidAtMilliseconds });
+  // 支付渠道确认成功后再上报，传入游戏服订单创建时间；重试复用原订单号、金额和时间。
+  await antiAddiction.reportPayment({ userId, amount: 5000, orderId, timestamp: createdAtMilliseconds });
 }
 ```
 
@@ -333,10 +334,12 @@ const ack = await antiAddiction.submitRealNameResult({
 
 ```ts
 // 下单前：userId 来自服务端登录身份，amount 来自服务端商品价格。
+const createdAtMilliseconds = Date.now(); // 保存到游戏服订单 createdAt
 const decision = await antiAddiction.checkPayment({
   userId,
   amount: amountFen,
   orderId,
+  timestamp: createdAtMilliseconds,
 });
 if (!decision.allowed) {
   // 返回 decision.reason / decision.clientMessage，不创建可支付订单。
@@ -349,7 +352,7 @@ await antiAddiction.reportPayment({
   userId,
   amount: paidAmountFen,
   orderId: paidOrderId,
-  timestamp: paidAtMilliseconds,
+  timestamp: createdAtMilliseconds,
 });
 ```
 
@@ -360,8 +363,8 @@ await antiAddiction.reportPayment({
 `reportPayment` 是已完成支付的事实记账，不再执行单笔/月限额拦截，以免已扣款却漏记消费。只有确认支付成功才能调用；失败、取消或尚未确认的订单不应上报。发奖失败也不能删除已付款的消费记录；本包不负责发奖去重或退款。
 
 - `orderId` 必填，为同一用户内唯一的非空字符串，长度不超过 128 字符。同一订单所有回调重试复用该值。
-- `timestamp` 必填，为实际支付发生时的整数毫秒时间戳，不能晚于服务端时钟。跨月延迟通知仍传原支付时间，不使用收到回调的时间。
-- 同一用户、同一订单、同一金额、同一支付月份重复上报不再累计；金额或月份不同则抛出 `InvalidArgumentError`。
+- `timestamp` 必填，为游戏服订单 `createdAt` 的非负整数毫秒时间戳，必须来自服务端持久化订单。额度检查与成功记账使用同一创建时间，按其北京时间自然月累计；跨月付款、回调延迟或游戏服回拨时钟都不改变归属。`paidAt` 只记录实际付款时间，不作为记账时间。
+- 同一用户、同一订单、同一金额、同一订单创建月份重复上报不再累计；金额或月份不同则抛出 `InvalidArgumentError`。
 - Redis 写入结果不确定时，可以使用原参数重试；订单凭证和累计金额通过同一 Lua 脚本原子写入。
 - 存储不可用或金额账本异常会抛错，接入方应拒绝新增支付并安排重试，不应将错误转换为允许消费。
 
@@ -371,14 +374,13 @@ await antiAddiction.reportPayment({
 
 同一企业提供的付费游戏服务需要合并计算额度。多服、多游戏实例应使用同一 Redis 存储、相同 `keyPrefix` 和企业范围统一的 `userId`；多个游戏账号属于同一实名用户时，应由接入层归一到同一计费用户，不能按角色或服务器拆开额度。订单号在该计费用户范围内也必须唯一。
 
-月账本沿用 `{keyPrefix}pay:{userId}:{YYYY-MM}`，默认 TTL 为 40 天，可配置但不得少于 31 天。新增 `{keyPrefix}pay-order:{userId}:{orderId}` 保存订单金额和支付月份，**不会自动过期**，以防数月后的旧回调重新记账。应将这些凭证纳入容量规划；只有永久停止接受对应订单重试后，才可另行制定清理策略。Redis 必须启用合适的持久化并避免淘汰额度/订单键；内存实现仅供开发测试，重启会丢失全部账目。
+月账本沿用 `{keyPrefix}pay:{userId}:{YYYY-MM}`，默认 TTL 为 40 天，可配置但不得少于 31 天。新增 `{keyPrefix}pay-order:{userId}:{orderId}` 保存订单金额和订单创建月份，**不会自动过期**，以防数月后的旧回调重新记账。应将这些凭证纳入容量规划；只有永久停止接受对应订单重试后，才可另行制定清理策略。Redis 必须启用合适的持久化并避免淘汰额度/订单键；内存实现仅供开发测试，重启会丢失全部账目。
 
-本次接口收紧：
+接口约定：
 
-1. 旧 `reportPayment` 调用必须补齐 `orderId` 和实际支付 `timestamp`，不能再匿名累计。
-2. 自定义 `AntiAddictionStore.addPayment` 新增必填第五个参数 `orderId`，必须实现原子去重、冲突拒绝及不过期的订单凭证；不能忽略新参数。内置 MemoryStore 和 RedisStore 已实现。
-3. 旧月累计键继续读取。旧版本已累计的付款没有订单凭证，**不能直接重放旧成功通知**，否则首次经过新接口时仍会再次计入；切换前应对账并在支付端过滤这些历史订单。
-4. 曾使用非北京时间统计消费的部署，切换前需要按实际支付时间对账修正月归属；本包不自动迁移历史统计。
+1. 检查与上报统一使用游戏服订单创建时间；成功上报必须携带原订单号、金额和创建时间。
+2. 自定义 `AntiAddictionStore.addPayment` 必须实现按 `orderId` 原子去重、冲突拒绝及不过期的订单凭证。内置 MemoryStore 和 RedisStore 已实现。
+3. 不兼容或迁移旧订单和旧月账本，不自动重算历史金额；不要重放旧通知或清空订单去重凭证。
 
 本包需要由游戏服务接入成功回调记账及串行支付流程，端到端的月度消费限制才会生效。
 
@@ -551,7 +553,7 @@ antiAddiction.updatePolicy({ version: '2026.01', curfew: calendarFromConfigCente
 | `ConnectResult` / `HeartbeatResult` | 增加 `monitorOnly`、`todayPlayedSeconds`、`weekPlayedSeconds`、`forceDisconnectAt`、`clientDriftSeconds`、`secondsUntilNextWindow` 等扩展字段 |
 | `AntiAddictionModule` | 增加 `checkPlayEligibility()`、`ready()`、`updateRuntimeConfig()`、`getRealNameStatus()`、`clearRealNameCache()`、`setEventHandlers()` 等扩展方法 |
 | 存储抽象 | 文档直接用 Redis；实现上抽象出 `AntiAddictionStore`，便于测试与替换后端 |
-| 消费记账 | `reportPayment` 必须携带订单号和实际支付时间；按北京时间自然月累计并永久去重订单，`checkPayment` 为只读检查；详见 §6.3 |
+| 消费记账 | `reportPayment` 必须携带订单号和游戏服订单创建时间；按北京时间自然月累计并永久去重订单，`checkPayment` 为只读检查；详见 §6.3 |
 | 单次连续在线 | 文档 `sessionMinutes` / `cooldownMinutes` 可选字段已实现（超时强制下线并进入冷却） |
 | 节假日 / 调休 | 文档只定义了「每周几 + 时间段」；实现上扩展了 `curfew.holidays`（法定节假日可玩）与 `curfew.adjustedWorkdays`（调休补班不可玩）日历，支持区间、按假期覆盖时段、`updatePolicy()` 每年热更新 |
 | 实名缓存 TTL | 仅用于未配置 `RealNameRepository` 的兼容模式；持久化模式下缓存过期不改变认证事实 |

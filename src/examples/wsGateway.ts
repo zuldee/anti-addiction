@@ -217,11 +217,12 @@ async function main(): Promise<void> {
 
   banner('6. 充值限制');
   for (const amount of [6000, 5000, 100]) {
+    const createdAt = virtualNow;
     const check = await antiAddiction.checkPayment({
       userId: USER_ID,
       amount,
       orderId: `order-${amount}`,
-      timestamp: virtualNow,
+      timestamp: createdAt,
     });
     console.log(
       `  [充值校验] 金额=${(amount / 100).toFixed(2)}元 allowed=${check.allowed} ` +
@@ -233,7 +234,7 @@ async function main(): Promise<void> {
         userId: USER_ID,
         amount,
         orderId: `order-${amount}`,
-        timestamp: virtualNow,
+        timestamp: createdAt,
       });
       console.log('  [充值上报] 已累计到本月消费');
     }

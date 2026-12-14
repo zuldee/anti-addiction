@@ -407,7 +407,7 @@ export interface PaymentReportParams {
   amount: number;
   /** 同一用户内唯一的支付订单号，成功回调重试必须复用 */
   orderId: string;
-  /** 渠道确认的实际支付时间（毫秒），重试时保持不变，不能使用回调接收时间 */
+  /** 游戏服订单创建时间（毫秒），检查与记账使用同一值，重试时保持不变 */
   timestamp: number;
 }
 
@@ -888,7 +888,7 @@ export interface AntiAddictionModule {
   /** 充值前只读检查，不预占额度；调用方须串行完成同一用户的检查、支付、上报 */
   checkPayment(params: PaymentCheckParams): Promise<PaymentCheckResult>;
 
-  /** 充值成功后按订单幂等记账，不重新拒绝已发生的消费；必须携带实际支付时间 */
+  /** 充值成功后按订单幂等记账，不重新拒绝已发生的消费；必须携带游戏服订单创建时间 */
   reportPayment(params: PaymentReportParams): Promise<void>;
 
   /** 动态更新策略（不重启服务） */

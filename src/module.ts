@@ -874,8 +874,8 @@ class AntiAddictionModuleImpl implements AntiAddictionModule, AntiAddictionAdmin
     if (typeof params.orderId !== 'string' || !params.orderId.trim() || params.orderId.length > 128) {
       throw new InvalidArgumentError('orderId 必须是 1–128 字符的非空订单号');
     }
-    if (params.timestamp === undefined || params.timestamp > this.cfg.clock()) {
-      throw new InvalidArgumentError('timestamp 必须是已发生的实际支付时间（毫秒）');
+    if (params.timestamp === undefined) {
+      throw new InvalidArgumentError('timestamp 必须是游戏服订单创建时间（毫秒）');
     }
     const ts = this.now(params.timestamp);
     const monthKey = monthKeyOf(ts, 'Asia/Shanghai');

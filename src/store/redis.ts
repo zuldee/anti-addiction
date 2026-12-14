@@ -203,7 +203,7 @@ export class RedisStore implements AntiAddictionStore {
       Math.max(1, Math.floor(ttlSeconds)),
       JSON.stringify({ monthKey, amount: amountCents })
     ));
-    if (total === -1) throw new InvalidArgumentError('订单已上报，金额或支付月份不一致');
+    if (total === -1) throw new InvalidArgumentError('订单已上报，金额或订单创建月份不一致');
     if (!Number.isSafeInteger(total) || total < 0) throw new StoreError('月消费累计金额非法或超出安全整数范围');
     return total;
   }
